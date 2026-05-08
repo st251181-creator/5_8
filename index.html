@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Browser Craft (ブラウザ・マイクラ)</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            user-select: none; /* テキスト選択を無効化 */
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100vw; height: 100vh;
+            background: rgba(0, 0, 0, 0.7);
+            color: white;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 10;
+            cursor: pointer;
+            transition: opacity 0.3s;
+        }
+        #ui-layer h1 {
+            font-size: 3rem;
+            margin-bottom: 10px;
+            text-shadow: 2px 2px 0px #555;
+        }
+        #ui-layer .controls {
+            background: rgba(255, 255, 255, 0.1);
+            padding: 20px;
+            border-radius: 10px;
+            text-align: center;
+            line-height: 1.8;
+        }
+        #crosshair {
+            position: absolute;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            color: rgba(255, 255, 255, 0.8);
+            font-size: 24px;
+            font-weight: bold;
+            pointer-events: none;
+            text-shadow: 1px 1px 0 #000;
+            z-index: 5;
+        }
+        #hotbar {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 10px;
+            background: rgba(0, 0, 0, 0.5);
+            padding: 10px;
+            border-radius: 10px;
+            z-index: 5;
+        }
+        .hotbar-item {
+            width: 40px; height: 40px;
+            border: 2px solid transparent;
+            border-radius: 5px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-weight: bold;
+            color: white;
+            text-shadow: 1px 1px 0 #000;
+        }
+        .hotbar-item.active {
+            border-color: #fff;
+            box-shadow: 0 0 10px rgba(255,255,255,0.5);
+        }
+        /* 各ブロックの色をプレビューに */
+        #item-0 { background: #4c8a3c; } /* 草 */
+        #item-1 { background: #654321; } /* 土 */
+        #item-2 { background: #808080; } /* 石 */
+        #item-3 { background: #8B5A2B; } /* 木 */
+        #item-4 { background: #B22222; } /* レンガ */
+    </style>
+</head>
+<body>
+
+    <!-- UI レイヤー -->
+    <div id="ui-layer">
+        <h1>Browser Craft</h1>
+        <div class="controls">
+            <p><strong>[ 画面をクリックしてスタート ]</strong></p>
+            <p><strong>W A S D</strong> : 移動 / <strong>Space</strong> : ジャンプ</p>
+            <p><strong>左クリック</strong> : 壊す / <strong>右クリック または Qキー</strong> : 置く</p>
+            <p><strong>1 〜 5キー</strong> : ブロック切り替え</p>
+            <p><strong>ESC</strong> : ポーズ（カーソル表示）</p>
+        </div>
+    </div>
+
+    <!-- 照準器 -->
+    <div id="crosshair">+</div>
+
+    <!-- ホットバー -->
+    <div id="hotbar">
+        <div id="item-0" class="hotbar-item active">1</div>
+        <div id="item-1" class="hotbar-item">2</div>
+        <div id="item-2" class="hotbar-item">3</div>
+        <div id="item-3" class="hotbar-item">4</div>
+        <div id="item-4" class="hotbar-item">5</div>
+    </div>
+
+    <!-- Three.js の読み込み -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        // ==========================================
+        // 1. 初期設定とシーンの準備
+        // ==========================================
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB); // 空色
+        scene.fog = new THREE.Fog(0x87CEEB, 10, 40);  // 遠くを霧で隠す
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        
+        // アンチエイリアスをOFFにしてドット絵感(ピクセル感)を出す
+        const renderer = new THREE.WebGLRenderer({ antialias: false });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // 照明の設定
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.6);
+        dirLight.position.set(20, 50, 20);
+        scene.add(dirLight);
+
+        // ==========================================
+        // 2. テクスチャ（ブロックの柄）の動的生成
+        // ==========================================
+        // 外部画像を使わず、Canvasを使ってメモリ上でドット絵を作ります
+        function generateTexture(type) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 16; canvas.height = 16;
+            const ctx = canvas.getContext('2d');
+
+            if (type === 'dirt') {
+                ctx.fillStyle = '#654321'; ctx.fillRect(0, 0, 16, 16);
+                for(let i=0; i<40; i++) {
+                    ctx.fillStyle = Math.random()>0.5 ? '#5c3a21' : '#704f29';
+                    ctx.fillRect(Math.floor(Math.random()*16), Math.floor(Math.random()*16), 1, 1);
+                }
+            } else if (type === 'grass_top') {
+                ctx.fillStyle = '#4c8a3c'; ctx.fillRect(0, 0, 16, 16);
+                for(let i=0; i<40; i++) {
+                    ctx.fillStyle = Math.random()>0.5 ? '#3e7530' : '#579c46';
+                    ctx.fillRect(Math.floor(Math.random()*16), Math.floor(Math.random()*16), 1, 1);
+                }
+            } else if (type === 'grass_side') {
+                // 土ベース
+                ctx.fillStyle = '#654321'; ctx.fillRect(0, 0, 16, 16);
+                for(let i=0; i<40; i++) {
+                    ctx.fillStyle = Math.random()>0.5 ? '#5c3a21' : '#704f29';
+                    ctx.fillRect(Math.floor(Math.random()*16), Math.floor(Math.random()*16), 1, 1);
+                }
+                // 上の方に草
+                ctx.fillStyle = '#4c8a3c';
+                for(let x=0; x<16; x++) {
+                    let h = 4 + Math.random()*3;
+                    ctx.fillRect(x, 0, 1, h);
+                }
+            } else if (type === 'stone') {
+                ctx.fillStyle = '#808080'; ctx.fillRect(0, 0, 16, 16);
+                for(let i=0; i<40; i++) {
+                    ctx.fillStyle = Math.random()>0.5 ? '#707070' : '#909090';
+                    ctx.fillRect(Math.floor(Math.random()*16), Math.floor(Math.random()*16), 1, 1);
+                }
+            } else if (type === 'wood') {
+                ctx.fillStyle = '#8B5A2B'; ctx.fillRect(0, 0, 16, 16);
+                ctx.fillStyle = '#6B4226';
+                for(let x=2; x<16; x+=4) ctx.fillRect(x, 0, 1, 16); // 縦縞
+            } else if (type === 'brick') {
+                ctx.fillStyle = '#B22222'; ctx.fillRect(0, 0, 16, 16);
+                ctx.fillStyle = '#D3D3D3'; // 目地
+                for(let y=3; y<16; y+=4) ctx.fillRect(0, y, 16, 1);
+                for(let y=0; y<16; y+=4) {
+                    let offset = (y/4)%2 === 0 ? 4 : 8;
+                    ctx.fillRect(offset, y, 1, 4);
+                }
+            }
+            const texture = new THREE.CanvasTexture(canvas);
+            // NearestFilterでぼやけないようにする（マイクラ風）
+            texture.magFilter = THREE.NearestFilter;
+            texture.minFilter = THREE.NearestFilter;
+            return texture;
+        }
+
+        const matGrassTop = new THREE.MeshLambertMaterial({ map: generateTexture('grass_top') });
+        const matDirt = new THREE.MeshLambertMaterial({ map: generateTexture('dirt') });
+        const matGrassSide = new THREE.MeshLambertMaterial({ map: generateTexture('grass_side') });
+        const matStone = new THREE.MeshLambertMaterial({ map: generateTexture('stone') });
+        const matWood = new THREE.MeshLambertMaterial({ map: generateTexture('wood') });
+        const matBrick = new THREE.MeshLambertMaterial({ map: generateTexture('brick') });
+
+        // ブロックタイプの定義 (0:草, 1:土, 2:石, 3:木, 4:レンガ)
+        const blockTypes = [
+            [matGrassSide, matGrassSide, matGrassTop, matDirt, matGrassSide, matGrassSide], // 草ブロック
+            Array(6).fill(matDirt),  // 土
+            Array(6).fill(matStone), // 石
+            Array(6).fill(matWood),  // 木
+            Array(6).fill(matBrick)  // レンガ
+        ];
+
+        let currentSelectedBlock = 0; // 現在選択中のブロック
+
+        // ==========================================
+        // 3. ブロックと地形の管理
+        // ==========================================
+        const geometry = new THREE.BoxGeometry(1, 1, 1);
+        const blocks = new Map(); // 座標をキーにしてブロックを管理 ("x,y,z" => Mesh)
+        const blockMeshes = [];   // 当たり判定・レイキャスト用の配列
+
+        function addBlock(x, y, z, typeIndex = 0) {
+            // 座標を正確な整数に丸める（小数点誤差によるバグ防止）
+            const bx = Math.round(x);
+            const by = Math.round(y);
+            const bz = Math.round(z);
+            const key = `${bx},${by},${bz}`;
+            if (blocks.has(key)) return; // 既にブロックがあれば置かない
+
+            const mesh = new THREE.Mesh(geometry, blockTypes[typeIndex]);
+            mesh.position.set(bx, by, bz);
+            scene.add(mesh);
+            
+            blocks.set(key, mesh);
+            blockMeshes.push(mesh);
+        }
+
+        function removeBlock(mesh) {
+            const pos = mesh.position;
+            const key = `${Math.round(pos.x)},${Math.round(pos.y)},${Math.round(pos.z)}`;
+            blocks.delete(key);
+            
+            const index = blockMeshes.indexOf(mesh);
+            if(index > -1) blockMeshes.splice(index, 1);
+            
+            scene.remove(mesh);
+        }
+
+        // 座標指定でブロックを削除する関数（整地用）
+        function removeBlockByPos(x, y, z) {
+            const key = `${Math.round(x)},${Math.round(y)},${Math.round(z)}`;
+            if (blocks.has(key)) {
+                removeBlock(blocks.get(key));
+            }
+        }
+
+        // 地形ジェネレーター（サイン波を組み合わせて自然な起伏を作る）
+        function generateTerrain() {
+            const size = 20; // 半径20ブロック分（40x40）
+            for (let x = -size; x <= size; x++) {
+                for (let z = -size; z <= size; z++) {
+                    // 簡単な波の合成で高さを決定
+                    const height = Math.floor(Math.sin(x / 5) * 3 + Math.cos(z / 4) * 2);
+                    
+                    // 表面の草ブロック (type 0)
+                    addBlock(x, height, z, 0);
+                    
+                    // 地下の土ブロック（3層分）(type 1)
+                    for(let y = height - 1; y >= height - 3; y--) {
+                        addBlock(x, y, z, 1);
+                    }
+                    // その下の層に少し石を配置 (type 2)
+                    addBlock(x, height - 4, z, 2);
+                }
+            }
+        }
+        generateTerrain();
+
+        // 建造物（家）を建てる関数
+        function buildHouse(baseX, baseY, baseZ) {
+            const width = 6;
+            const height = 5;
+            const depth = 6;
+
+            // 1. 指定範囲を整地する（既存の山や草をくり抜いて空間を作る）
+            for (let dx = 0; dx < width; dx++) {
+                for (let dy = 0; dy < height + 2; dy++) { // 屋根の上も少し開ける
+                    for (let dz = 0; dz < depth; dz++) {
+                        removeBlockByPos(baseX + dx, baseY + dy, baseZ + dz);
+                    }
+                }
+            }
+
+            // 2. ブロックを配置して家を建てる
+            for (let dx = 0; dx < width; dx++) {
+                for (let dy = 0; dy < height; dy++) {
+                    for (let dz = 0; dz < depth; dz++) {
+                        let isWall = (dx === 0 || dx === width - 1 || dz === 0 || dz === depth - 1);
+                        let isRoof = (dy === height - 1);
+                        let isFloor = (dy === 0);
+
+                        if (isWall || isRoof || isFloor) {
+                            // ドアを作る (手前の壁の中央付近に空洞を開ける)
+                            if (dz === 0 && (dx === 2 || dx === 3) && dy > 0 && dy < 3) continue;
+                            
+                            // 窓を作る (側面の壁に空洞を開ける)
+                            if ((dx === 0 || dx === width - 1) && (dz === 2 || dz === 3) && dy === 2) continue;
+
+                            let type = 3; // 壁は木材
+                            if (isFloor) type = 2; // 床は石
+                            if (isRoof) type = 4;  // 屋根はレンガ
+
+                            addBlock(baseX + dx, baseY + dy, baseZ + dz, type);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 村（複数の家）を生成する関数
+        function generateVillage() {
+            // 建てる家の基準座標（X座標とZ座標）
+            const housePositions = [
+                { x: 2, z: 2 },
+                { x: -10, z: 5 },
+                { x: 5, z: -8 }
+            ];
+
+            housePositions.forEach(pos => {
+                // その場所の地形の高さを計算し、それに合わせて家を建てる
+                const groundY = Math.floor(Math.sin(pos.x / 5) * 3 + Math.cos(pos.z / 4) * 2);
+                buildHouse(pos.x, groundY, pos.z);
+            });
+        }
+        generateVillage(); // 地形生成の後に村を生成
+
+        // 選択中のブロックをハイライトする黒い枠線
+        const highlightBox = new THREE.BoxHelper(new THREE.Mesh(geometry), 0x000000);
+        highlightBox.visible = false;
+        scene.add(highlightBox);
+
+        // ==========================================
+        // 4. プレイヤー操作と物理演算
+        // ==========================================
+        camera.position.set(0, 10, 0); // 初期位置
+
+        const velocity = new THREE.Vector3();
+        let canJump = false;
+        let yaw = 0;   // 左右の振り向き
+        let pitch = 0; // 上下の振り向き
+
+        const keys = { KeyW: false, KeyA: false, KeyS: false, KeyD: false, Space: false };
+
+        // UIとマウスロックの制御
+        const uiLayer = document.getElementById('ui-layer');
+        uiLayer.addEventListener('click', () => {
+            document.body.requestPointerLock();
+        });
+
+        document.addEventListener('pointerlockchange', () => {
+            if (document.pointerLockElement === document.body) {
+                uiLayer.style.display = 'none';
+            } else {
+                uiLayer.style.display = 'flex';
+                // メニューを開いた時はキー入力をリセット
+                for(let k in keys) keys[k] = false;
+            }
+        });
+
+        // マウス移動で視点を動かす
+        document.addEventListener('mousemove', (e) => {
+            if (document.pointerLockElement === document.body) {
+                yaw -= e.movementX * 0.002;
+                pitch -= e.movementY * 0.002;
+                // 真上や真下を見過ぎないように制限
+                pitch = Math.max(-Math.PI/2 + 0.1, Math.min(Math.PI/2 - 0.1, pitch));
+                camera.rotation.set(pitch, yaw, 0, 'YXZ');
+            }
+        });
+
+        // キーボード入力
+        document.addEventListener('keydown', e => { 
+            if(keys.hasOwnProperty(e.code)) keys[e.code] = true; 
+            
+            // 数字キーでブロック切り替え (1〜5キー)
+            if (e.code >= 'Digit1' && e.code <= 'Digit5') {
+                currentSelectedBlock = parseInt(e.key) - 1;
+                // UIの更新
+                document.querySelectorAll('.hotbar-item').forEach((el, index) => {
+                    if (index === currentSelectedBlock) {
+                        el.classList.add('active');
+                    } else {
+                        el.classList.remove('active');
+                    }
+                });
+            }
+
+            // Qキーでブロックを設置
+            if (e.code === 'KeyQ' && document.pointerLockElement === document.body) {
+                placeSelectedBlock();
+            }
+        });
+        document.addEventListener('keyup', e => { if(keys.hasOwnProperty(e.code)) keys[e.code] = false; });
+
+        // 右クリックメニューを無効化
+        document.addEventListener('contextmenu', e => e.preventDefault());
+
+        // ブロックを配置する共通処理（Qキーと右クリックで使う）
+        function placeSelectedBlock() {
+            const raycaster = new THREE.Raycaster();
+            raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+            const intersects = raycaster.intersectObjects(blockMeshes);
+
+            if (intersects.length > 0) {
+                const intersect = intersects[0];
+                if (intersect.distance < 6) { 
+                    const pos = intersect.object.position.clone().add(intersect.face.normal);
+                    
+                    const distToPlayer = pos.distanceTo(camera.position);
+                    if (distToPlayer > 1.5 || pos.y < camera.position.y - 1.5) {
+                        addBlock(pos.x, pos.y, pos.z, currentSelectedBlock);
+                    }
+                }
+            }
+        }
+
+        // ブロックの配置・破壊アクション
+        document.addEventListener('mousedown', (e) => {
+            if (document.pointerLockElement !== document.body) return;
+            
+            if (e.button === 2) { 
+                // 右クリック：置く
+                placeSelectedBlock();
+            } else if (e.button === 0) { 
+                // 左クリック：壊す
+                const raycaster = new THREE.Raycaster();
+                raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+                const intersects = raycaster.intersectObjects(blockMeshes);
+
+                if (intersects.length > 0) {
+                    const intersect = intersects[0];
+                    if (intersect.distance < 6) { 
+                        removeBlock(intersect.object);
+                    }
+                }
+            }
+        });
+
+        // プレイヤーとブロックの当たり判定 (AABB)
+        function checkCollision(pos) {
+            // プレイヤーを幅0.6、高さ1.6の直方体として見立てる
+            const minX = Math.floor(pos.x - 0.3);
+            const maxX = Math.floor(pos.x + 0.3);
+            const minY = Math.floor(pos.y - 1.5); // カメラ(目)から足元まで
+            const maxY = Math.floor(pos.y + 0.1); // 頭のてっぺん
+            const minZ = Math.floor(pos.z - 0.3);
+            const maxZ = Math.floor(pos.z + 0.3);
+
+            for (let x = minX; x <= maxX; x++) {
+                for (let y = minY; y <= maxY; y++) {
+                    for (let z = minZ; z <= maxZ; z++) {
+                        if (blocks.has(`${x},${y},${z}`)) return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        // ==========================================
+        // 5. メインループ（描画と更新）
+        // ==========================================
+        let prevTime = performance.now();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            const time = performance.now();
+            const delta = Math.min((time - prevTime) / 1000, 0.1); // 最大でも0.1秒とする(カクつき防止)
+            prevTime = time;
+
+            if (document.pointerLockElement === document.body) {
+                // レイキャストでハイライト枠の更新
+                const raycaster = new THREE.Raycaster();
+                raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+                const intersects = raycaster.intersectObjects(blockMeshes);
+                if (intersects.length > 0 && intersects[0].distance < 6) {
+                    highlightBox.setFromObject(intersects[0].object);
+                    highlightBox.visible = true;
+                } else {
+                    highlightBox.visible = false;
+                }
+
+                // 移動ベクトルの計算
+                const moveDir = new THREE.Vector3();
+                if (keys.KeyW) moveDir.z -= 1;
+                if (keys.KeyS) moveDir.z += 1;
+                if (keys.KeyA) moveDir.x -= 1;
+                if (keys.KeyD) moveDir.x += 1;
+                if (moveDir.length() > 0) moveDir.normalize();
+
+                const speed = 5 * delta;
+                // 向いている方向(yaw)に合わせて移動方向を回転
+                moveDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+
+                // --- 衝突判定付きの移動 (各軸ごとに判定することで壁に滑るように動ける) ---
+                
+                // X軸の移動
+                camera.position.x += moveDir.x * speed;
+                if (checkCollision(camera.position)) camera.position.x -= moveDir.x * speed;
+
+                // Z軸の移動
+                camera.position.z += moveDir.z * speed;
+                if (checkCollision(camera.position)) camera.position.z -= moveDir.z * speed;
+
+                // ジャンプ
+                if (keys.Space && canJump) {
+                    velocity.y = 8;
+                    canJump = false;
+                }
+                
+                // Y軸の移動（重力）
+                velocity.y -= 20 * delta; 
+                camera.position.y += velocity.y * delta;
+                
+                if (checkCollision(camera.position)) {
+                    if (velocity.y < 0) canJump = true; // 下にぶつかったら着地
+                    camera.position.y -= velocity.y * delta;
+                    velocity.y = 0;
+                } else {
+                    canJump = false; // 空中にいる
+                }
+                
+                // 万が一世界から落ちた場合のリセット
+                if (camera.position.y < -30) {
+                    camera.position.set(0, 10, 0);
+                    velocity.y = 0;
+                }
+            }
+            renderer.render(scene, camera);
+        }
+
+        // ウィンドウリサイズ対応
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // アニメーション開始
+        animate();
+    </script>
+</body>
+</html>
